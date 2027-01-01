@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readdir } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -22,7 +22,15 @@ interface PairingE2EConfig {
 interface PendingRequest {
   id: string;
   code: string;
+  requestId: string;
   metaSenderId?: string;
+  topSenderId?: string;
+}
+
+function requestBelongsToSender(request: PendingRequest, senderId: string): boolean {
+  return request.id === senderId
+    || request.metaSenderId === senderId
+    || request.topSenderId === senderId;
 }
 
 type RemoveStoreEntryFn = (params: {
@@ -75,6 +83,35 @@ function loadPairingE2EConfig(): PairingE2EConfig {
   };
 }
 
+/**
+ * 2026.9.1 `pairing approve` auto-bootstraps commands.ownerAllowFrom to a numeric
+ * zulip:<id> owner when none is set, which locks out other senders. Require an
+ * already-configured owner via the CLI before sending anything, without printing
+ * or editing config values.
+ */
+async function assertCommandOwnerConfigured(): Promise<void> {
+  let stdout: string;
+  try {
+    stdout = await runOpenClaw(["config", "get", "commands.ownerAllowFrom", "--json"]);
+  } catch {
+    throw new Error("Pairing E2E requires an existing command owner: commands.ownerAllowFrom could not be read");
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout);
+  } catch {
+    throw new Error("Pairing E2E could not parse commands.ownerAllowFrom JSON from the CLI");
+  }
+  const entries = Array.isArray(parsed)
+    ? parsed.map((entry) => String(entry ?? "").trim())
+      .filter((entry) => entry.length > 0 && entry !== "*" && !entry.endsWith(":*"))
+    : [];
+  if (entries.length === 0) {
+    throw new Error("Pairing E2E requires commands.ownerAllowFrom to already contain a command owner (none is set)");
+  }
+}
+
 async function runOpenClaw(args: string[]): Promise<string> {
   const env = { ...process.env };
   for (const key of Object.keys(env)) {
@@ -110,15 +147,34 @@ function parsePendingRequests(raw: string): PendingRequest[] {
   const result: PendingRequest[] = [];
   for (const row of rows) {
     if (typeof row !== "object" || row === null) continue;
-    const record = row as { id?: unknown; code?: unknown; meta?: unknown };
+    const record = row as { id?: unknown; code?: unknown; requestId?: unknown; createdAt?: unknown; senderId?: unknown; meta?: unknown };
     if (typeof record.id !== "string" || typeof record.code !== "string") continue;
     const meta = typeof record.meta === "object" && record.meta !== null
-      ? (record.meta as { senderId?: unknown })
+      ? (record.meta as { senderId?: unknown; accountId?: unknown })
       : undefined;
+
+    // The store CLI list returns stored records; dismissChannelPairingRequest expects
+    // resolveChannelPairingRequestId(channel, request), not the sender id in record.id.
+    let requestId: string;
+    if (typeof record.requestId === "string" && record.requestId.trim()) {
+      requestId = record.requestId;
+    } else if (typeof record.createdAt === "string" && record.createdAt) {
+      const metaAccountId = typeof meta?.accountId === "string" ? meta.accountId.trim().toLowerCase() : "";
+      const requestAccountId = metaAccountId || "default";
+      requestId = createHash("sha256")
+        .update(`zulip\0${requestAccountId}\0${record.id}\0${record.createdAt}`)
+        .digest("base64url")
+        .slice(0, 32);
+    } else {
+      throw new Error("openclaw pairing list returned an entry without a requestId or createdAt");
+    }
+
     result.push({
       id: record.id,
       code: record.code,
+      requestId,
       ...(typeof meta?.senderId === "string" ? { metaSenderId: meta.senderId } : {}),
+      ...(typeof record.senderId === "string" ? { topSenderId: record.senderId } : {}),
     });
   }
   return result;
@@ -188,11 +244,17 @@ async function revokeStoreAccess(config: PairingE2EConfig, senderUserId: number)
 async function dismissPendingForSender(config: PairingE2EConfig, senderUserId: number): Promise<void> {
   const senderId = String(senderUserId);
   const pending = (await listPendingRequests(config.accountId))
-    .filter((request) => request.id === senderId || request.metaSenderId === senderId);
+    .filter((request) => requestBelongsToSender(request, senderId));
   if (pending.length === 0) return;
   const tools = await loadStoreMutationTools();
   for (const request of pending) {
-    await tools.dismissRequest({ channel: "zulip", accountId: config.accountId, requestId: request.id });
+    await tools.dismissRequest({ channel: "zulip", accountId: config.accountId, requestId: request.requestId });
+  }
+
+  const remaining = (await listPendingRequests(config.accountId))
+    .filter((request) => requestBelongsToSender(request, senderId));
+  if (remaining.length > 0) {
+    throw new Error("Pending pairing requests for the sender remained after dismissal");
   }
 }
 
@@ -233,6 +295,7 @@ async function waitForStoreEntry(accountId: string, senderUserId: number, timeou
 describe("DM pairing end-to-end flow", () => {
   it("challenges an unpaired sender, admits after CLI approval, and refuses after store revocation", async () => {
     const config = loadPairingE2EConfig();
+    await assertCommandOwnerConfigured();
     const client = new TestZulipClient(config);
     const sender = await client.getSelf();
     const bot = await client.findUser(config.botName);
@@ -255,7 +318,7 @@ describe("DM pairing end-to-end flow", () => {
       // 2. Find and approve the pending request through the openclaw CLI for this account.
       const pending = await listPendingRequests(config.accountId);
       const senderId = String(sender.user_id);
-      const request = pending.find((entry) => entry.id === senderId || entry.metaSenderId === senderId);
+      const request = pending.find((entry) => requestBelongsToSender(entry, senderId));
       if (!request) throw new Error("Pending pairing request for the sender was not listed by the CLI");
       await runOpenClaw([
         "pairing", "approve", "--channel", "zulip", request.code, "--account", config.accountId,
@@ -286,17 +349,21 @@ describe("DM pairing end-to-end flow", () => {
       primaryFailure = error;
       throw error;
     } finally {
-      let cleanupFailure: unknown;
+      const cleanupErrors: unknown[] = [];
       try {
         await revokeStoreAccess(config, sender.user_id);
+      } catch (error) {
+        cleanupErrors.push(error);
+      }
+      try {
         await dismissPendingForSender(config, sender.user_id);
       } catch (error) {
-        cleanupFailure = error;
+        cleanupErrors.push(error);
       }
-      if (primaryFailure !== undefined && cleanupFailure !== undefined) {
-        throw new AggregateError([primaryFailure, cleanupFailure], "Pairing E2E and cleanup failed");
+      if (cleanupErrors.length > 0) {
+        const causes = primaryFailure !== undefined ? [primaryFailure] : [];
+        throw new AggregateError([...causes, ...cleanupErrors], "Pairing E2E cleanup failed");
       }
-      if (cleanupFailure !== undefined) throw cleanupFailure;
     }
   });
 });

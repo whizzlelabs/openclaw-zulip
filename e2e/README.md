@@ -68,7 +68,14 @@ scripts type-check `e2e/tsconfig.json` (which covers both suites). It requires a
 with the plugin under test installed, a Zulip bot account with `dmPolicy: pairing` (the default)
 and `dm.enabled` not `false`, and a **dedicated unpaired Zulip sender identity** that is not in that
 account's `allowFrom` and has no existing pairing approval on it. Do not point this at a shared
-production bot account.
+production bot account. The target account must also have fewer than 3 pending pairing requests.
+
+**Precondition — a command owner must already be configured:** before sending any DM, the test runs
+`openclaw config get commands.ownerAllowFrom --json` and checks in memory that at least one non-wildcard
+owner entry exists. It refuses to run (fails, never skips) if none is configured, and never prints the
+values or edits operator config. This matters on OpenClaw 2026.9.1, whose `pairing approve` otherwise
+auto-writes `commands.ownerAllowFrom: ["zulip:<numericId>"]` for the approved sender and locks other
+senders out of non-reset commands. Set `commands.ownerAllowFrom` and restart the Gateway before running.
 
 Required environment variables (missing or blank values fail immediately — tests never skip):
 
@@ -79,7 +86,7 @@ Required environment variables (missing or blank values fail immediately — tes
 - `PAIRING_E2E_ACCOUNT_ID` — Zulip plugin account ID on the Gateway to pair against.
 
 Optional: `PAIRING_E2E_REPLY_TIMEOUT_MS` (1000–120000, default 120000). The `openclaw` CLI must be
-on `PATH` and able to run `pairing list` / `pairing approve` against the Gateway. For a non-default
+on `PATH` and able to run `config get` / `pairing list` / `pairing approve` against the Gateway. For a non-default
 Gateway state directory or config path, export the same `OPENCLAW_STATE_DIR` and/or
 `OPENCLAW_CONFIG_PATH` used by the Gateway so the CLI and the host pairing-store calls operate on
 the same state. The account's agent must answer a direct message containing
@@ -100,10 +107,13 @@ What it checks, in one flow:
    channel and account), confirms the store entry is gone, and sends a third marked DM. It verifies
    that a new pairing challenge arrives instead of an agent reply with the marker — no restart.
 
-The `finally` cleanup always attempts store revocation and dismissal of any pending pairing
-requests for that sender on that account, failing loudly if cleanup fails. Pairing codes, message
-contents and credentials are never printed to stdout/stderr by the test. CI does not run live E2E
-tests; run the suite manually:
+The `finally` cleanup always attempts store revocation **and** dismissal of any pending pairing
+requests for that sender on that account as independent steps: even if revocation throws, dismissal
+still runs, and all failures (plus any test failure) are reported together. Dismissal uses the opaque
+pairing request ID (computed as `resolveChannelPairingRequestId` from channel, account, stored `id`
+and `createdAt`), then re-lists via the CLI and fails if any request for that sender is still pending.
+Pairing codes, message contents and credentials are never printed to stdout/stderr by the test. CI
+does not run live E2E tests; run the suite manually:
 
 ```bash
 npm run test:e2e:pairing
