@@ -37,6 +37,7 @@ jobs:
           node-version: "24"
 
       - name: Validate OpenClaw version input
+        id: validate
         env:
           OPENCLAW_VERSION: ${{ inputs.openclaw_version || 'latest' }}
         run: |
@@ -122,7 +123,7 @@ jobs:
         run: npx tsc --project e2e/tsconfig.json
 
       - name: Write job summary and verify overall result
-        if: always()
+        if: ${{ always() && steps.validate.outcome == 'success' }}
         env:
           REQUESTED_SPEC: ${{ inputs.openclaw_version || 'latest' }}
           RESULT_INSTALL: ${{ steps.install.outcome }}
@@ -201,8 +202,9 @@ jobs:
             "",
           ];
 
-          let warnings = [];
-          if (fs.existsSync("test-output.log")) {
+          const warnings = [];
+          const hasTestOutput = fs.existsSync("test-output.log");
+          if (hasTestOutput) {
             const seen = new Set();
             for (const raw of fs.readFileSync("test-output.log", "utf8").split(/\r?\n/)) {
               if (!raw.includes("DEP_PLUGIN_SDK")) continue;
@@ -217,7 +219,7 @@ jobs:
           if (warnings.length > 0) {
             lines.push("These warnings do not fail this job by themselves:", "", "```text", ...warnings, "```");
           } else {
-            lines.push("None reported in unit test output.");
+            lines.push(hasTestOutput ? "None reported in unit test output." : "Not collected: the unit tests did not run.");
           }
           lines.push("");
 
