@@ -160,6 +160,62 @@ Approvals are stored per Zulip account in the host pairing store; approving a se
 does not admit them on account B. Approved senders are notified by DM from the bot identity of the
 account on which they were approved.
 
+#### Command ownership and pairing approvals (version differences)
+
+Pairing approval and command ownership are separate, except for automatic first-owner bootstrap:
+
+- **OpenClaw 2026.9.1:** `openclaw pairing approve` has **no `--owner` flag** and always attempts
+  first-owner bootstrap. If `commands.ownerAllowFrom` has no configured owner yet, approval writes
+  `commands.ownerAllowFrom: ["zulip:<numericUserId>"]` to config automatically.
+- **OpenClaw 2026.12.27:** `openclaw pairing approve` does **not** change command ownership by
+  default. Passing `--owner` (`openclaw pairing approve zulip <CODE> --account <accountId> --owner`)
+  sets the first command owner only when none is configured yet, using
+  `account:zulip:<accountId>:<numericUserId>` when an account is specified.
+
+**Recommendation:** set a command owner *before* the first pairing approval so you choose who the
+owner is and so OpenClaw 2026.9.1 never writes an unexpected numeric owner into config:
+
+```bash
+# Bare or channel-prefixed numeric user ID (both supported hosts):
+openclaw config set commands.ownerAllowFrom '["zulip:<numericUserId>"]'
+# Or account-scoped (OpenClaw 2026.12.27):
+openclaw config set commands.ownerAllowFrom '["account:zulip:<accountId>:<numericUserId>"]'
+# Restart the Gateway after editing owner config on a running installation.
+```
+
+Owner entries may use a bare numeric ID (`"200"`), a `zulip:`-prefixed numeric ID (`"zulip:200"`), or
+an account-qualified selector (`"account:zulip:<accountId>:200"`, 2026.12.27; 2026.9.1's host owner
+matcher only parses the bare and `zulip:` forms, so prefer those on 2026.9.1). The account-qualified
+form restricts that owner to one Zulip account; bare and `zulip:`-prefixed entries apply across all
+Zulip accounts on the Gateway. Email entries (`"<email>"` or `"zulip:<email>"`) also work for owners.
+
+What command ownership means and what it does to everyone else (verified on both hosts, with this
+plugin's `enforceOwnerForCommands: false`):
+
+- A command owner can run **owner-only commands** (`/diagnostics`, `/export-session`,
+  `/export-trajectory`, `/config`, etc.) and **approve exec requests**. Pairing alone does not make
+  someone an owner on 2026.12.27 without `--owner` (nor on 2026.9.1 once any owner exists).
+- Once `commands.ownerAllowFrom` has at least one owner and `commands.allowFrom` is **not**
+  configured, **other senders keep only session reset commands** (`/new`, `/reset` — host
+  `reset-only` access). Their ordinary non-command DMs still reach the agent normally, and their
+  admitted non-owner commands are not run.
+- If `commands.allowFrom` **is** configured (an object with a `zulip` list or a `"*"` fallback list),
+  command access — including reset commands — is granted only to senders matching that applicable
+  list (or `"*"` inside it); everyone else gets `denied` for commands, not `reset-only`.
+
+The plugin reports `SenderId` to the host as the numeric Zulip user ID only when `commands.ownerAllowFrom`
+or the applicable `commands.allowFrom` list names that numeric ID for this channel/account and no
+applicable entry names the sender's email; otherwise `SenderId` stays the sender's email (matching
+bare `<id>`, `zulip:<id>` and account-qualified owner entries). This lets numeric owner entries match
+the host's owner comparison without changing email-based configs. It never changes DM admission or
+the plugin's `commandAuthorized` result, and `From` / `SenderUsername` remain the sender's email.
+
+> **Pending request limit:** Pairing requests expire after 1 hour and each account holds at most
+> 3 pending requests. When 3 requests are already pending, OpenClaw 2026.12.27 tells a new requester
+> `"This bot is not taking new access requests right now. Try again later."`, whereas OpenClaw 2026.9.1
+> drops the new request silently with no reply DM (senders with an existing pending request keep
+> their current code on both versions).
+
 To inspect config allowlists and pairing-store entries together, send these slash commands in a DM
 from a sender authorized for commands (`/allowlist list` also shows the account's effective DM policy):
 
