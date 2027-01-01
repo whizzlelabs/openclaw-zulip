@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { realpathSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 export const DEFAULT_MODEL_PORT = 4319;
 export const DEFAULT_MAX_BODY_BYTES = 1_048_576;
@@ -13,7 +14,7 @@ const MAX_LOG_ENTRIES = 500;
 const FIXED_REPLY = "Scripted model reply.";
 const DELAY_RE = /\[\[e2e:delay=([^\]]*)\]\]/g;
 const MEDIA_RE = /\[\[e2e:media=([^\]]*)\]\]/g;
-const MARKER_PROMPT_RE = /(?:Include this exact marker in your reply|Reply with this exact test marker):\s*([A-Za-z0-9-]+)/i;
+const MARKER_PROMPT_RE = /(?:Include this exact marker in your reply|Reply with this exact test marker):\s*([A-Za-z0-9-]+)/gi;
 const MARKER_TOKEN_RE = /\be2e-[a-z0-9-]*-[0-9a-f]{8}\b/gi;
 
 export interface RecognisedDirectives {
@@ -73,10 +74,19 @@ function latestUserText(messages: unknown): string {
   return "";
 }
 
+function lastMatch(pattern: RegExp, text: string): RegExpExecArray | null {
+  pattern.lastIndex = 0;
+  let last: RegExpExecArray | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text)) !== null) last = match;
+  pattern.lastIndex = 0;
+  return last;
+}
+
 function extractMarker(text: string): string | null {
-  const instructed = MARKER_PROMPT_RE.exec(text);
+  const instructed = lastMatch(MARKER_PROMPT_RE, text);
   if (instructed) return instructed[1];
-  const token = /\be2e-[a-z0-9-]*-[0-9a-f]{8}\b/i.exec(text);
+  const token = lastMatch(MARKER_TOKEN_RE, text);
   return token ? token[0] : null;
 }
 
@@ -89,14 +99,12 @@ function isValidMediaReference(reference: string): boolean {
 
 function parseDirectives(text: string): RecognisedDirectives {
   const directives: RecognisedDirectives = {};
-  DELAY_RE.lastIndex = 0;
-  const delayMatch = DELAY_RE.exec(text);
+  const delayMatch = lastMatch(DELAY_RE, text);
   if (delayMatch) {
     const raw = delayMatch[1].trim();
     if (/^\d+$/.test(raw)) directives.delayMs = Math.min(MAX_DELAY_MS, Number(raw));
   }
-  MEDIA_RE.lastIndex = 0;
-  const mediaMatch = MEDIA_RE.exec(text);
+  const mediaMatch = lastMatch(MEDIA_RE, text);
   if (mediaMatch && isValidMediaReference(mediaMatch[1])) directives.media = mediaMatch[1];
   return directives;
 }
@@ -331,7 +339,17 @@ export async function startScriptedModelServer(options: ScriptedModelOptions = {
   return { baseUrl: `${origin}/v1`, origin, port: address.port, close };
 }
 
-if (process.argv[1] !== undefined && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+function isDirectInvocation(): boolean {
+  if (process.argv[1] === undefined) return false;
+  try {
+    const entryPath = realpathSync(resolve(process.argv[1]));
+    return pathToFileURL(entryPath).href === pathToFileURL(realpathSync(fileURLToPath(import.meta.url))).href;
+  } catch {
+    return false;
+  }
+}
+
+if (isDirectInvocation()) {
   const rawPort = process.env.E2E_MODEL_PORT ?? String(DEFAULT_MODEL_PORT);
   const port = Number(rawPort);
   if (!Number.isInteger(port) || port < 0 || port > 65535) {

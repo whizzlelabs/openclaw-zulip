@@ -207,6 +207,58 @@ describe("scripted OpenAI-compatible model server", () => {
     expect(log.count).toBe(0);
   });
 
+  it("prefers the last instructed marker and last directives in one user message over quoted/queued text", async () => {
+    const server = await startServer();
+    const earlierMarker = "e2e-earlier-11111111";
+    const currentMarker = "e2e-current-22222222";
+    const text = [
+      `Topic label e2e-topiclabel-aaaaaaaa`,
+      `Quoted earlier message: Include this exact marker in your reply: ${earlierMarker}`,
+      `[[e2e:delay=5000]] [[e2e:media=/tmp/earlier.png]]`,
+      `Current message: Reply with this exact test marker: ${currentMarker} [[e2e:delay=40]] [[e2e:media=/tmp/current.png]]`,
+    ].join("\n");
+    const startedAt = Date.now();
+    const result = await postChat(server, { messages: [userMessage(text)] });
+    expect(Date.now() - startedAt).toBeLessThan(2000);
+    const content = result.data.choices[0].message.content!;
+    expect(content).toContain(currentMarker);
+    expect(content).not.toContain(earlierMarker);
+    expect(content).not.toContain("e2e-topiclabel-aaaaaaaa");
+    expect(content).toContain("MEDIA:/tmp/current.png");
+    expect(content).not.toContain("/tmp/earlier.png");
+
+    const log = await getLog(server, currentMarker);
+    expect(log.requests[0].directives).toEqual({ delayMs: 40, media: "/tmp/current.png" });
+  });
+
+  it("uses the last bare marker when there is no instructed marker", async () => {
+    const server = await startServer();
+    const result = await postChat(server, {
+      messages: [userMessage("Envelope topic e2e-topicname-abcdef12 followed by quoted e2e-quoted-11112222 and current e2e-barecur-99aabbcc")],
+    });
+    const content = result.data.choices[0].message.content!;
+    expect(content).toContain("e2e-barecur-99aabbcc");
+    expect(content).not.toContain("e2e-topicname-abcdef12");
+    expect(content).not.toContain("e2e-quoted-11112222");
+  });
+
+  it("ignores a directive when its last occurrence is invalid instead of falling back", async () => {
+    const server = await startServer();
+    const marker = "e2e-lastbad-abcdef99";
+    const result = await postChat(server, {
+      messages: [userMessage(
+        `${marker} [[e2e:delay=20]] [[e2e:media=/tmp/valid.png]] ` +
+        `then later invalid [[e2e:delay=soon]] [[e2e:media=../escape.png]]`,
+      )],
+    });
+    const content = result.data.choices[0].message.content!;
+    expect(content).toContain(marker);
+    expect(content).not.toContain("MEDIA:");
+    expect(content).not.toContain("valid.png");
+    const log = await getLog(server, marker);
+    expect(log.requests[0].directives).toEqual({});
+  });
+
   it("returns a fixed non-empty reply when there is no marker or directive", async () => {
     const server = await startServer();
     const result = await postChat(server, { messages: [userMessage("Status check")] });
