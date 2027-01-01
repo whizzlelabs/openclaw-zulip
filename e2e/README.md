@@ -25,7 +25,7 @@ Directives (in the latest user message):
 
 `GET /requests?marker=<text>` returns `{ count, requests }`, matching entries whose latest user message contained `<marker>` as an `e2e-...` marker token. It matches every marker token in the latest user message — not just the one that won the reply — and that can include a topic name (`uniqueTopic` topics are themselves `e2e-...` tokens). Tests that count requests per topic should therefore use a per-message marker that differs from the topic. Each entry contains only `startTime` and `endTime` (epoch milliseconds; `endTime` is `null` while pending) and recognised `directives` (`{ delayMs?, media? }`). It keeps at most the last 500 chat requests and never stores or returns full prompts, system messages or headers. Oversized bodies (>1 MiB) return `413`, malformed JSON `400`, and unknown routes `404`, all as JSON errors.
 
-Generic OpenClaw custom-provider configuration (keys verified against the installed `openclaw@2026.9.1` types `ModelProviderConfig`/`ModelDefinitionConfig` and `docs/concepts/model-providers.md`):
+Generic OpenClaw custom-provider configuration (used with OpenClaw 2026.12.27; keys verified against the `openclaw@2026.9.1` types `ModelProviderConfig`/`ModelDefinitionConfig` and `docs/concepts/model-providers.md`):
 
 ```json5
 {
