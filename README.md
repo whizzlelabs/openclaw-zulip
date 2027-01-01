@@ -184,10 +184,19 @@ openclaw config set commands.ownerAllowFrom '["account:zulip:<accountId>:<numeri
 ```
 
 Owner entries may use a bare numeric ID (`"200"`), a `zulip:`-prefixed numeric ID (`"zulip:200"`), or
-an account-qualified selector (`"account:zulip:<accountId>:200"`, 2026.12.27; 2026.9.1's host owner
-matcher only parses the bare and `zulip:` forms, so prefer those on 2026.9.1). The account-qualified
-form restricts that owner to one Zulip account; bare and `zulip:`-prefixed entries apply across all
-Zulip accounts on the Gateway. Email entries (`"<email>"` or `"zulip:<email>"`) also work for owners.
+an account-qualified selector (`"account:zulip:<accountId>:200"`, 2026.12.27 only). The
+account-qualified form restricts that owner to one Zulip account; bare and `zulip:`-prefixed entries
+apply across all Zulip accounts on the Gateway. Email entries (`"<email>"` or `"zulip:<email>"`) also
+work for owners; write them exactly as Zulip reports them, because 2026.9.1 compares case. Entries in
+`commands.allowFrom` take a bare ID or email without a `zulip:` prefix.
+
+> **Warning:** Do not use the account-qualified form on OpenClaw 2026.9.1. It matches nobody there, so
+> as the only owner entry it leaves Zulip senders with session reset commands only.
+
+> **Warning:** Zulip user IDs are unique only within one Zulip server. If the Gateway connects to
+> more than one server, `"200"` and `"zulip:200"` also match whoever has ID 200 on the other servers
+> and make that person an owner. Use email entries, or the account-qualified form on 2026.12.27. The
+> first approval on 2026.9.1 writes the unscoped form, so set an owner before approving anyone.
 
 What command ownership means and what it does to everyone else (verified on both hosts, with this
 plugin's `enforceOwnerForCommands: false`):
@@ -209,6 +218,10 @@ applicable entry names the sender's email; otherwise `SenderId` stays the sender
 bare `<id>`, `zulip:<id>` and account-qualified owner entries). This lets numeric owner entries match
 the host's owner comparison without changing email-based configs. It never changes DM admission or
 the plugin's `commandAuthorized` result, and `From` / `SenderUsername` remain the sender's email.
+
+If you restrict tools per sender with `toolsBySender`, prefer `username:<email>` keys. Rules keyed by
+`id:<email>` or `channel:zulip:<email>` stop matching a person once they are reported by numeric ID,
+which can silently drop the restriction.
 
 > **Pending request limit:** Pairing requests expire after 1 hour and each account holds at most
 > 3 pending requests. When 3 requests are already pending, OpenClaw 2026.12.27 tells a new requester
