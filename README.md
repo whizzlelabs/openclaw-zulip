@@ -124,9 +124,9 @@ same level, and account values beat root values.
 | `disabled` | All DMs are dropped, including senders in `allowFrom` or the pairing store. No reply or pairing code is sent. |
 | `open` | Everyone can chat, even when `allowFrom` is empty or lacks `"*"`. Commands are authorized only for senders matching the configured `allowFrom` (`"*"` authorizes everyone for commands too); pairing-store approvals do not authorize commands under `open`. |
 
-> **Warning:** `dmPolicy: open` lets strangers talk to your agent, which may use its configured
-> tools. Use `open` only on a dedicated, trusted test installation; prefer `pairing` or `allowlist`
-> for any real deployment.
+> **Warning:** `dmPolicy: open` lets anyone who can DM the account talk to your agent, which may use
+> its configured tools on their behalf. Restricting commands does not restrict those tools. Prefer
+> `pairing` or `allowlist` unless every user on the Zulip server should have that access.
 
 Additional rules:
 
@@ -187,9 +187,10 @@ request without approving it, use **Dismiss** in **Settings → Channels → DM 
 Control UI.
 
 > **Upgrade note:** Earlier releases documented `pairing` as the default but still gave unknown DM
-> senders a full agent turn. With enforcement fixed, unapproved senders on `pairing` (and everyone
-> on `disabled` or `dm.enabled: false`) must complete pairing or be added to `allowFrom` before the
-> agent processes their messages.
+> senders a full agent turn. Now that the policy is enforced, unapproved senders on `pairing` must
+> complete pairing or be added to `allowFrom` before the agent processes their messages, including
+> people who already chat with it. With `disabled` or `dm.enabled: false`, all DMs are dropped;
+> pairing or `allowFrom` does not restore access until the policy is changed.
 
 ### Working-state reactions
 

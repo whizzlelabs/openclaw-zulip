@@ -102,8 +102,8 @@ What it checks, in one flow:
 
 The `finally` cleanup always attempts store revocation and dismissal of any pending pairing
 requests for that sender on that account, failing loudly if cleanup fails. Pairing codes, message
-contents and credentials are never printed to stdout/stderr by the test. Run the owner-verified
-command yourself; CI does not run live E2E tests:
+contents and credentials are never printed to stdout/stderr by the test. CI does not run live E2E
+tests; run the suite manually:
 
 ```bash
 npm run test:e2e:pairing
