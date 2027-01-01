@@ -1,5 +1,7 @@
 # openclaw-zulip
 
+[![CI](https://github.com/whizzlelabs/openclaw-zulip/actions/workflows/ci.yml/badge.svg)](https://github.com/whizzlelabs/openclaw-zulip/actions/workflows/ci.yml)
+
 A clean-room [OpenClaw](https://github.com/openclaw/openclaw) channel plugin for [Zulip](https://zulip.com), built from scratch with the OpenClaw Plugin SDK.
 
 ## Features

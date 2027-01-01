@@ -1,0 +1,236 @@
+name: OpenClaw compatibility
+
+on:
+  schedule:
+    # Weekly on Monday at 05:17 UTC (off the top of the hour).
+    - cron: "17 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      openclaw_version:
+        description: "OpenClaw version or dist-tag to test against (for example latest, beta, 2026.12.27)"
+        type: string
+        required: false
+        default: "latest"
+
+permissions:
+  contents: read
+
+# Explicit `shell: bash` runs `bash -eo pipefail` so piping through `tee` cannot mask a failing command's exit code.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  compat:
+    name: Check against OpenClaw ${{ inputs.openclaw_version || 'latest' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Node.js
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+
+      - name: Validate OpenClaw version input
+        id: validate
+        env:
+          OPENCLAW_VERSION: ${{ inputs.openclaw_version || 'latest' }}
+        run: |
+          set -euo pipefail
+          if [[ ! "$OPENCLAW_VERSION" =~ ^([a-zA-Z][a-zA-Z0-9-]{0,63}|[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?)$ ]]; then
+            echo "::error::Invalid openclaw_version input. Expected an exact version (for example 2026.12.27 or 2027.1.1-beta.1) or a simple dist-tag (for example latest or beta)."
+            exit 1
+          fi
+          echo "Validated OpenClaw version spec: $OPENCLAW_VERSION"
+
+      - name: Install with fresh dependency resolution
+        id: install
+        continue-on-error: true
+        env:
+          OPENCLAW_VERSION: ${{ inputs.openclaw_version || 'latest' }}
+        run: |
+          set -euo pipefail
+          # Discard the lockfile so OpenClaw and all transitive dependencies (such as Zod)
+          # resolve fresh. --no-save keeps package.json (including dependencies.zod,
+          # devDependencies and peerDependencies.openclaw) untouched in this disposable checkout.
+          rm -f package-lock.json
+          npm install --ignore-scripts --no-save --no-package-lock "openclaw@${OPENCLAW_VERSION}"
+
+      - name: Check OpenClaw against peerDependencies range
+        id: peer
+        continue-on-error: true
+        if: ${{ steps.install.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const semverPath = require.resolve("semver", {
+            paths: [process.cwd(), path.resolve("node_modules/openclaw")],
+          });
+          const semver = require(semverPath);
+
+          const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+          const peerRange = pkg.peerDependencies.openclaw;
+          const openclawDir = path.resolve("node_modules/openclaw");
+          if (!fs.existsSync(path.join(openclawDir, "package.json"))) {
+            console.log("::error::node_modules/openclaw is missing after install.");
+            process.exit(1);
+          }
+          const installed = JSON.parse(
+            fs.readFileSync(path.join(openclawDir, "package.json"), "utf8"),
+          ).version;
+
+          if (!semver.satisfies(installed, peerRange)) {
+            console.log(
+              `::error::Installed openclaw ${installed} is outside peerDependencies.openclaw ` +
+                `("${peerRange}"). Note: npm does not enforce the root project's own peerDependencies ` +
+                `during npm install, so this workflow checks it explicitly. ` +
+                `Checks below still run to measure code compatibility.`,
+            );
+            process.exit(1);
+          }
+          console.log(`openclaw ${installed} satisfies peerDependencies.openclaw ("${peerRange}").`);
+          NODE
+
+      - name: Build
+        id: build
+        continue-on-error: true
+        if: ${{ steps.install.outcome == 'success' }}
+        run: npm run build
+
+      - name: Lint
+        id: lint
+        continue-on-error: true
+        if: ${{ steps.install.outcome == 'success' }}
+        run: npm run lint
+
+      - name: Unit tests
+        id: test
+        continue-on-error: true
+        if: ${{ steps.install.outcome == 'success' }}
+        run: npm test 2>&1 | tee test-output.log
+
+      - name: Type-check E2E tests
+        id: e2e_tsc
+        continue-on-error: true
+        if: ${{ steps.install.outcome == 'success' }}
+        run: npx tsc --project e2e/tsconfig.json
+
+      - name: Write job summary and verify overall result
+        if: ${{ always() && steps.validate.outcome == 'success' }}
+        env:
+          REQUESTED_SPEC: ${{ inputs.openclaw_version || 'latest' }}
+          RESULT_INSTALL: ${{ steps.install.outcome }}
+          RESULT_PEER: ${{ steps.peer.outcome }}
+          RESULT_BUILD: ${{ steps.build.outcome }}
+          RESULT_LINT: ${{ steps.lint.outcome }}
+          RESULT_TEST: ${{ steps.test.outcome }}
+          RESULT_E2E_TSC: ${{ steps.e2e_tsc.outcome }}
+        run: |
+          set -euo pipefail
+          node <<'NODE'
+          const fs = require("node:fs");
+          const path = require("node:path");
+
+          function readVersion(p) {
+            try {
+              return JSON.parse(fs.readFileSync(p, "utf8")).version;
+            } catch {
+              return "unavailable";
+            }
+          }
+
+          const openclawDir = path.resolve("node_modules/openclaw");
+          const openclawVersion = fs.existsSync(openclawDir)
+            ? readVersion(path.join(openclawDir, "package.json"))
+            : "not installed";
+          const tsVersion = (() => {
+            try {
+              const tsPkg = require.resolve("typescript/package.json", { paths: [process.cwd()] });
+              return readVersion(tsPkg);
+            } catch {
+              return "unavailable";
+            }
+          })();
+          const pluginZod = readVersion(path.resolve("node_modules/zod/package.json"));
+          let openclawZod = "unavailable";
+          try {
+            const zodPkg = require.resolve("zod/package.json", { paths: [openclawDir] });
+            openclawZod = readVersion(zodPkg);
+          } catch {
+            // Keep "unavailable" when OpenClaw is not installed or has no zod.
+          }
+
+          const results = [
+            ["Fresh dependency install", process.env.RESULT_INSTALL],
+            ["peerDependencies.openclaw range", process.env.RESULT_PEER],
+            ["Build (`npm run build`)", process.env.RESULT_BUILD],
+            ["Lint (`npm run lint`)", process.env.RESULT_LINT],
+            ["Unit tests (`npm test`)", process.env.RESULT_TEST],
+            ["E2E type check (`tsc -p e2e/tsconfig.json`)", process.env.RESULT_E2E_TSC],
+          ];
+
+          const icon = (r) => (r === "success" ? "pass" : r === "failure" ? "fail" : r || "skipped");
+          const lines = [
+            `## OpenClaw compatibility summary`,
+            "",
+            `Requested OpenClaw spec: \`${process.env.REQUESTED_SPEC}\``,
+            "",
+            "### Resolved versions",
+            "",
+            "| Package | Version |",
+            "| --- | --- |",
+            `| OpenClaw (resolved) | ${openclawVersion} |`,
+            `| Node.js | ${process.version} |`,
+            `| TypeScript | ${tsVersion} |`,
+            `| Zod (plugin direct dependency) | ${pluginZod} |`,
+            `| Zod (resolved for OpenClaw) | ${openclawZod} |`,
+            "",
+            "### Check results",
+            "",
+            "| Check | Result |",
+            "| --- | --- |",
+            ...results.map(([label, r]) => `| ${label} | ${icon(r)} |`),
+            "",
+            "### `DEP_PLUGIN_SDK` deprecation warnings",
+            "",
+          ];
+
+          const warnings = [];
+          const hasTestOutput = fs.existsSync("test-output.log");
+          if (hasTestOutput) {
+            const seen = new Set();
+            for (const raw of fs.readFileSync("test-output.log", "utf8").split(/\r?\n/)) {
+              if (!raw.includes("DEP_PLUGIN_SDK")) continue;
+              // Strip the per-process "(node:<pid>) " prefix so duplicates collapse.
+              const normalized = raw.replace(/^\(node:\d+\)\s*/, "").trim();
+              if (!seen.has(normalized)) {
+                seen.add(normalized);
+                warnings.push(normalized);
+              }
+            }
+          }
+          if (warnings.length > 0) {
+            lines.push("These warnings do not fail this job by themselves:", "", "```text", ...warnings, "```");
+          } else {
+            lines.push(hasTestOutput ? "None reported in unit test output." : "Not collected: the unit tests did not run.");
+          }
+          lines.push("");
+
+          fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+
+          const failed = results
+            .filter(([, r]) => r !== "success")
+            .map(([label, r]) => `${label} (${r || "skipped"})`);
+          if (failed.length > 0) {
+            console.log(`::error::Compatibility job failed: ${failed.join(", ")}`);
+            process.exit(1);
+          }
+          console.log("All compatibility checks passed.");
+          NODE

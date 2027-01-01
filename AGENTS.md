@@ -55,7 +55,7 @@ src/
 - **Language:** TypeScript (strict mode, ESM)
 - **Target:** ES2022, NodeNext module resolution
 - **SDK:** `openclaw` Plugin SDK (`openclaw/plugin-sdk/core`)
-- **Testing:** vitest (local only, no CI)
+- **Testing:** vitest (runs locally and in GitHub Actions CI)
 - **Package:** npm — `openclaw-zulip`
 
 ## Build & Test
@@ -124,7 +124,7 @@ This plugin implements the `ChannelPlugin` interface from `openclaw/plugin-sdk/c
 
 - Test adapter logic in isolation — mock the Zulip API, not the SDK
 - Integration tests against a real Zulip instance are optional but valuable
-- All tests run locally with `npm test` — there is no CI, so local verification is the only gate
+- Unit tests run locally with `npm test` and in GitHub Actions CI, alongside build, lint, and the E2E type check
 
 ## Gotchas
 
