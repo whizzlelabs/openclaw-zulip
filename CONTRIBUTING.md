@@ -4,9 +4,11 @@
 
 ### Prerequisites
 
-- Node.js 20+
+- Node.js matching the OpenClaw host requirement: `>=24.16.0 <25 || >=26.1.0` for OpenClaw 2026.12.27 and later (`>=22.22.3 <23 || >=24.15.0 <25 || >=25.9.0` for OpenClaw 2026.9.1)
 - npm
 - A Zulip instance with a bot account (for integration testing)
+
+Note on OpenClaw 2026.9.1: it pins `zod` 4.4.3, so `npm run build` (`tsc`) from source against that host fails on Zod type mismatch with this repo's `zod` 4.6.7 pin. The packed plugin loads and runs on 2026.9.1; use a newer host (2026.12.27+) to build from source.
 
 ### Setup
 
