@@ -88,7 +88,8 @@ channels:
 | `enabled` | No | Set `false` to keep the account configured but inactive |
 | `streams` | No | Per-stream config overrides — see [Per-stream config](#per-stream-config) |
 | `dmPolicy` | No | DM handling policy — `pairing` (default), `allowlist`, `open`, `disabled` |
-| `allowFrom` | No | Allowed sender user IDs or emails (used by `dmPolicy: allowlist`) |
+| `allowFrom` | No | Sender user IDs (number or string) or case-insensitive emails allowed for DM policies and command authorization |
+| `dm` | No | Nested DM settings: `policy`, `allowFrom`, and `enabled` |
 | `groupAllowFrom` | No | If nonempty, only listed sender user IDs or emails are processed in streams; `*` allows all |
 | `replyToMode` | No | Reply targeting — `all` (default), `first`, `off` |
 | `accounts` | No | Named sub-accounts, each taking the fields above |
@@ -101,9 +102,94 @@ on a named account inherits the root list; without a root restriction, streams r
 `["*"]` to explicitly allow all stream senders on an account with a restricted root list. Stream
 command authorization still uses `allowFrom`.
 
-Numeric Zulip user IDs are the most reliable allowlist entries. Email matching ignores case, but
-Zulip may report a placeholder API email when the sender's real address is hidden, and addresses
-can change. See [Zulip's user API documentation](https://zulip.com/api/get-user-by-email).
+Numeric Zulip user IDs are the most reliable allowlist entries (numbers and numeric strings both
+work). Email matching ignores case and surrounding whitespace for both message admission and
+command authorization, but Zulip may report a placeholder API email when the sender's real address
+is hidden, and addresses can change. See [Zulip's user API documentation](https://zulip.com/api/get-user-by-email).
+
+### DM access policies and pairing
+
+Message admission and command permission are decided once per message through the host ingress
+resolver, before binding touches, reactions, typing indicators, session records or agent dispatch.
+`dm.enabled` is resolved in account config: an account's `dm.enabled` overrides root `dm.enabled`,
+and when it is unset the root value applies. `dm.enabled: false` forces the effective DM policy to
+`disabled` regardless of `dmPolicy` / `dm.policy`, and security and allowlist adapters report that
+same effective policy. Flat `dmPolicy` / `allowFrom` beat nested `dm.policy` / `dm.allowFrom` at the
+same level, and account values beat root values.
+
+| `dmPolicy` | Verified behavior |
+|------------|-------------------|
+| `pairing` (default) | Senders in `allowFrom` or in this account's pairing store are admitted. Unknown senders receive the host SDK pairing challenge by a 1:1 DM to the sender only — even if they wrote from a group DM — using their numeric Zulip user ID as the pairing ID. Their message (including commands) gets no agent turn and no other side effects. Repeat messages while a request is pending do not send another code. |
+| `allowlist` | Only senders matching `allowFrom` are admitted. The pairing store is never consulted, and unknown senders are dropped without a reply or pairing code. |
+| `disabled` | All DMs are dropped, including senders in `allowFrom` or the pairing store. No reply or pairing code is sent. |
+| `open` | Everyone can chat, even when `allowFrom` is empty or lacks `"*"`. Commands are authorized only for senders matching the configured `allowFrom` (`"*"` authorizes everyone for commands too); pairing-store approvals do not authorize commands under `open`. |
+
+> **Warning:** `dmPolicy: open` lets strangers talk to your agent, which may use its configured
+> tools. Use `open` only on a dedicated, trusted test installation; prefer `pairing` or `allowlist`
+> for any real deployment.
+
+Additional rules:
+
+- Under `pairing`, a sender in `allowFrom` is still admitted if reading the pairing store fails.
+  Any other sender is dropped with an account-prefixed error log — no pairing code and no agent turn.
+- An admitted sender whose command is not authorized (for example an `open` stranger running a
+  command when `allowFrom` is someone else) is still dispatched as a message with
+  `CommandAuthorized: false`, not dropped by admission. Streams keep their own rules: `groupAllowFrom`
+  restricts stream admission only, never stream commands, and pairing approvals never grant stream
+  commands. DM policy settings never restrict streams.
+- Pairing challenges and drops are logged with the account prefix. Message content, pairing codes
+  and credentials are never logged by the plugin.
+
+#### Listing, approving and revoking DM access
+
+Use an explicit `--account` for named accounts (or omit it on `pairing list` to list all accounts).
+The verified `openclaw pairing` commands on OpenClaw 2026.9.1 and 2026.12.27 are `list` and
+`approve`; that CLI has **no** `revoke` subcommand.
+
+```bash
+# List pending pairing requests (pending requests only, not already-approved senders).
+# Treat --json output as sensitive: it contains pairing codes.
+openclaw pairing list zulip --account <accountId>
+openclaw pairing list --channel zulip --account <accountId> --json
+
+# Approve a pending code for one account and optionally DM the requester.
+openclaw pairing approve zulip <CODE> --account <accountId> --notify
+```
+
+Approvals are stored per Zulip account in the host pairing store; approving a sender on account A
+does not admit them on account B. Approved senders are notified by DM from the bot identity of the
+account on which they were approved.
+
+To inspect config allowlists and pairing-store entries together, send these slash commands in a DM
+from a sender authorized for commands (`/allowlist list` also shows the account's effective DM policy):
+
+```text
+/allowlist list dm --channel zulip --account <accountId>
+```
+
+To **revoke an approved pairing-store entry**, either:
+
+- Send this slash command from an **owner** DM (`commands.ownerAllowFrom` must include that sender),
+  with `commands.config: true` and the channel's `configWrites` not set to `false`:
+
+  ```text
+  /allowlist remove dm <numericUserId> --store --channel zulip --account <accountId>
+  ```
+
+- Or call the host store API from a plugin/gateway context:
+  `runtime.channel.pairing.removeAllowFromStoreEntry({ channel: "zulip", accountId, entry: "<numericUserId>" })`
+  (equivalently `createChannelPairingController({ core, channel: "zulip", accountId }).removeAllowFromStoreEntry(entry)`).
+
+Revocation takes effect on the sender's next message without a gateway restart: under `pairing` they
+receive a new pairing challenge instead of an agent turn. If the sender is also listed in config
+`allowFrom`, remove them there too — config `allowFrom` independently admits them. To clear a pending
+request without approving it, use **Dismiss** in **Settings → Channels → DM access requests** in the
+Control UI.
+
+> **Upgrade note:** Earlier releases documented `pairing` as the default but still gave unknown DM
+> senders a full agent turn. With enforcement fixed, unapproved senders on `pairing` (and everyone
+> on `disabled` or `dm.enabled: false`) must complete pairing or be added to `allowFrom` before the
+> agent processes their messages.
 
 ### Working-state reactions
 
