@@ -15,6 +15,11 @@ on:
 permissions:
   contents: read
 
+# Explicit `shell: bash` runs `bash -eo pipefail` so piping through `tee` cannot mask a failing command's exit code.
+defaults:
+  run:
+    shell: bash
+
 jobs:
   compat:
     name: Check against OpenClaw ${{ inputs.openclaw_version || 'latest' }}
@@ -96,13 +101,13 @@ jobs:
         id: build
         continue-on-error: true
         if: ${{ steps.install.outcome == 'success' }}
-        run: npm run build 2>&1 | tee build-output.log
+        run: npm run build
 
       - name: Lint
         id: lint
         continue-on-error: true
         if: ${{ steps.install.outcome == 'success' }}
-        run: npm run lint 2>&1 | tee lint-output.log
+        run: npm run lint
 
       - name: Unit tests
         id: test
@@ -114,7 +119,7 @@ jobs:
         id: e2e_tsc
         continue-on-error: true
         if: ${{ steps.install.outcome == 'success' }}
-        run: npx tsc --project e2e/tsconfig.json 2>&1 | tee e2e-tsc-output.log
+        run: npx tsc --project e2e/tsconfig.json
 
       - name: Write job summary and verify overall result
         if: always()

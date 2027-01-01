@@ -9,6 +9,11 @@ on:
 permissions:
   contents: read
 
+# Explicit `shell: bash` runs `bash -eo pipefail` consistently across all run steps.
+defaults:
+  run:
+    shell: bash
+
 concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
