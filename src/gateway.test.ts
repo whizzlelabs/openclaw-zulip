@@ -1,11 +1,14 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ChannelGatewayContext } from "openclaw/plugin-sdk/channel-contract";
 import type { PluginRuntime } from "openclaw/plugin-sdk/runtime-store";
+import { resolveCommandAuthorization } from "openclaw/plugin-sdk/command-auth-native";
+import type { OpenClawConfig } from "openclaw/plugin-sdk/core";
 import { zulipGatewayAdapter } from "./gateway.js";
 import { getZulipBindingStore, type ZulipTopicBinding } from "./bindings.js";
 import { clearZulipRuntime, setZulipRuntime } from "./runtime.js";
 import { ZulipClient, type ZulipMessage } from "./zulip-client.js";
 import { resolveZulipAccount } from "./config.js";
+import { zulipPlugin } from "./plugin.js";
 import type { CoreConfig, ZulipResolvedAccount } from "./types.js";
 
 afterEach(() => {
@@ -281,6 +284,8 @@ async function runPolicyGateway(opts: {
   account: ZulipResolvedAccount;
   messages: ZulipMessage[];
   store?: string[];
+  sharedStore?: Map<string, Set<string>>;
+  cfg?: CoreConfig;
   storeReadError?: boolean;
   pairingSendError?: boolean;
   onDispatch?: (turn: PolicyTurn, index: number) => void | Promise<void>;
@@ -327,17 +332,19 @@ async function runPolicyGateway(opts: {
   const storeSet = new Set(opts.store ?? []);
   const readAllowFromStore = vi.fn(async ({ accountId }: { accountId?: string }) => {
     if (opts.storeReadError) throw new Error("simulated pairing store read failure");
+    if (opts.sharedStore) {
+      return [...(opts.sharedStore.get(accountId ?? "<missing-account>") ?? [])];
+    }
     if (accountId && accountId !== account.accountId) return [];
     return [...storeSet];
   });
   const pending = new Map<string, string>();
-  let nextRequestId = 0;
-  const upsertPairingRequest = vi.fn(async ({ id }: { id: string }) => {
-    void nextRequestId++;
-    const existing = pending.get(String(id));
+  const upsertPairingRequest = vi.fn(async ({ id, accountId }: { id: string; accountId?: string }) => {
+    const key = `${accountId ?? "<missing-account>"}:${String(id)}`;
+    const existing = pending.get(key);
     if (existing) return { code: existing, created: false };
     const code = "PAIR2345";
-    pending.set(String(id), code);
+    pending.set(key, code);
     return { code, created: true };
   });
 
@@ -367,7 +374,9 @@ async function runPolicyGateway(opts: {
   const ctx = {
     accountId: account.accountId,
     account,
-    cfg: { channels: { zulip: { reactions: { enabled: true, onStart: "eyes", onSuccess: "check", onError: "cross_mark" } } } },
+    cfg: opts.cfg
+      ? opts.cfg
+      : { channels: { zulip: { reactions: { enabled: true, onStart: "eyes", onSuccess: "check", onError: "cross_mark" } } } },
     abortSignal: abort.signal,
     setStatus: vi.fn(), getStatus: vi.fn(),
     runtime: { log: vi.fn(), error: vi.fn() },
@@ -556,21 +565,58 @@ describe("gateway DM policy enforcement", () => {
     }
   });
 
-  it("isolates pairing approvals per account", async () => {
-    // Account A admits via its store; account B does not share A's store entries.
+  it("isolates pairing store reads and request upserts per account in one shared store", async () => {
+    const sharedStore = new Map<string, Set<string>>();
+    sharedStore.set("account-a", new Set(["200"]));
+
+    // Account A admits via its own store entry.
     const a = await runPolicyGateway({
       account: makePolicyAccount({ accountId: "account-a" }),
       messages: [dmEventMessage()],
-      store: ["200"],
+      sharedStore,
     });
     expect(a.dispatched).toHaveLength(1);
+    expect(a.sendMessage).toHaveBeenCalledWith(expect.objectContaining({ content: "agent answer" }));
+    expect(a.upsertPairingRequest).not.toHaveBeenCalled();
+    expect(a.readAllowFromStore).toHaveBeenCalledWith({ channel: "zulip", accountId: "account-a" });
+    for (const [args] of a.readAllowFromStore.mock.calls) {
+      expect(args).toMatchObject({ channel: "zulip", accountId: "account-a" });
+    }
+    expect(a.upsertPairingRequest).not.toHaveBeenCalled();
+
+    // Account B shares the same store object: A's approval does not admit on B.
+    // B instead upserts a pairing request, and must pass account-b on both store calls.
     const b = await runPolicyGateway({
       account: makePolicyAccount({ accountId: "account-b" }),
       messages: [dmEventMessage()],
-      store: [],
+      sharedStore,
     });
     expect(b.dispatched).toHaveLength(0);
     expect(b.sendMessage).toHaveBeenCalledTimes(1);
+    expect(b.readAllowFromStore).toHaveBeenCalledWith({ channel: "zulip", accountId: "account-b" });
+    expect(b.upsertPairingRequest).toHaveBeenCalledWith(expect.objectContaining({
+      channel: "zulip",
+      accountId: "account-b",
+      id: "200",
+    }));
+    for (const [args] of b.readAllowFromStore.mock.calls) {
+      expect(args).toMatchObject({ channel: "zulip", accountId: "account-b" });
+    }
+    for (const [args] of b.upsertPairingRequest.mock.calls) {
+      expect(args).toMatchObject({ channel: "zulip", accountId: "account-b" });
+    }
+    expect(sharedStore.get("account-b") ?? new Set()).not.toContain("200");
+
+    // After approving into account-b's slot of the shared store, account B admits.
+    sharedStore.set("account-b", new Set(["200"]));
+    const bApproved = await runPolicyGateway({
+      account: makePolicyAccount({ accountId: "account-b" }),
+      messages: [dmEventMessage()],
+      sharedStore,
+    });
+    expect(bApproved.dispatched).toHaveLength(1);
+    expect(bApproved.upsertPairingRequest).not.toHaveBeenCalled();
+    expect(bApproved.readAllowFromStore).toHaveBeenCalledWith({ channel: "zulip", accountId: "account-b" });
   });
 
   it("re-checks store revocation during a single running gateway", async () => {
@@ -684,5 +730,88 @@ describe("gateway DM policy enforcement", () => {
     } as CoreConfig;
     expect(resolveZulipAccount(cfg, "work").dmPolicy).toBe("allowlist");
     expect(resolveZulipAccount(cfg, "other").dmPolicy).toBe("disabled");
+  });
+});
+
+describe("gateway reported SenderId for numeric command owners", () => {
+  const REGISTRY_STATE = Symbol.for("openclaw.pluginRegistryState");
+  let savedRegistryState: unknown;
+
+  beforeEach(() => {
+    const record = globalThis as unknown as Record<symbol, unknown>;
+    savedRegistryState = record[REGISTRY_STATE];
+    record[REGISTRY_STATE] = { activeRegistry: { channels: [{ plugin: zulipPlugin }] }, activeVersion: 1 };
+  });
+
+  afterEach(() => {
+    const record = globalThis as unknown as Record<symbol, unknown>;
+    if (savedRegistryState === undefined) delete record[REGISTRY_STATE];
+    else record[REGISTRY_STATE] = savedRegistryState;
+  });
+
+  it("reports numeric SenderId for a numeric owner while keeping From, username and admission/commandAuthorized", async () => {
+    const cfg: CoreConfig = {
+      channels: { zulip: { allowFrom: ["someone@example.com"] } },
+      commands: { ownerAllowFrom: ["zulip:200"] },
+    };
+    const result = await runPolicyGateway({
+      account: makePolicyAccount({ dmPolicy: "allowlist", allowFrom: ["someone@example.com"] }),
+      messages: [dmEventMessage({ content: "/status" })],
+      cfg,
+    });
+    expect(result.dispatched).toHaveLength(1);
+    const ctxPayload = result.dispatched[0]!.ctxPayload;
+    expect(ctxPayload.SenderId).toBe("200");
+    expect(ctxPayload.From).toBe("someone@example.com");
+    expect(ctxPayload.SenderUsername).toBe("someone@example.com");
+    expect(ctxPayload.CommandAuthorized).toBe(true);
+
+    const auth = resolveCommandAuthorization({
+      cfg: cfg as OpenClawConfig,
+      ctx: ctxPayload,
+      commandAuthorized: true,
+    });
+    expect(auth.senderIsOwner).toBe(true);
+    expect(auth.isAuthorizedSender).toBe(true);
+  });
+
+  it("keeps email SenderId for an email owner and still recognizes them in host command auth", async () => {
+    const cfg: CoreConfig = {
+      channels: { zulip: { allowFrom: ["someone@example.com"] } },
+      commands: { ownerAllowFrom: ["zulip:someone@example.com"] },
+    };
+    const result = await runPolicyGateway({
+      account: makePolicyAccount({ dmPolicy: "allowlist", allowFrom: ["someone@example.com"] }),
+      messages: [dmEventMessage({ content: "/status" })],
+      cfg,
+    });
+    const ctxPayload = result.dispatched[0]!.ctxPayload;
+    expect(ctxPayload.SenderId).toBe("someone@example.com");
+    expect(ctxPayload.SenderUsername).toBe("someone@example.com");
+    const auth = resolveCommandAuthorization({
+      cfg: cfg as OpenClawConfig,
+      ctx: ctxPayload,
+      commandAuthorized: true,
+    });
+    expect(auth.senderIsOwner).toBe(true);
+    expect(auth.isAuthorizedSender).toBe(true);
+  });
+
+  it("does not change admission or CommandAuthorized for an open non-owner even when reported ID is numeric", async () => {
+    const cfg: CoreConfig = {
+      channels: { zulip: { dmPolicy: "open", allowFrom: ["other@example.com"] } },
+      commands: { ownerAllowFrom: ["zulip:200"] },
+    };
+    const result = await runPolicyGateway({
+      account: makePolicyAccount({ dmPolicy: "open", allowFrom: ["other@example.com"] }),
+      messages: [dmEventMessage({ content: "/status" })],
+      cfg,
+    });
+    expect(result.dispatched).toHaveLength(1);
+    const ctxPayload = result.dispatched[0]!.ctxPayload;
+    expect(ctxPayload.SenderId).toBe("200");
+    expect(ctxPayload.From).toBe("someone@example.com");
+    expect(ctxPayload.SenderUsername).toBe("someone@example.com");
+    expect(ctxPayload.CommandAuthorized).toBe(false);
   });
 });

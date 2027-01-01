@@ -15,6 +15,7 @@ import {
   touchZulipBindingByConversation,
 } from "./bindings.js";
 import { resolveIngressDecision, resolveStreamName } from "./ingress.js";
+import { resolveZulipReportedSenderId } from "./command-sender.js";
 import { getZulipRuntime } from "./runtime.js";
 import {
   clearStreamRegistry,
@@ -304,6 +305,12 @@ async function handleInboundMessage(
   const senderName = msg.sender_full_name;
   const senderId = String(msg.sender_id);
   const senderEmail = msg.sender_email;
+  const reportedSenderId = resolveZulipReportedSenderId({
+    cfg,
+    accountId: account.accountId,
+    senderUserId: senderId,
+    senderEmail,
+  });
   const replyTarget = isGroup && streamId != null
     ? `stream:${streamId}`
     : `user:${senderId}`;
@@ -318,7 +325,7 @@ async function handleInboundMessage(
     messageId: String(msg.id),
     timestamp: msg.timestamp * 1000,
     from: senderEmail,
-    sender: { id: senderEmail, name: senderName, username: senderEmail },
+    sender: { id: reportedSenderId, name: senderName, username: senderEmail },
     conversation: {
       kind: chatType,
       id: peerId,
