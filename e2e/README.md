@@ -59,3 +59,52 @@ Generic OpenClaw custom-provider configuration (used with OpenClaw 2026.12.27; k
 ```
 
 Point `E2E_AGENT_ID` at the agent configured to use this model (or set its primary model accordingly). OpenClaw trusts the exact configured loopback `baseUrl` origin for model requests; other private/loopback origins require `models.providers.<id>.request.allowPrivateNetwork: true`.
+
+## DM pairing suite (`npm run test:e2e:pairing`)
+
+`npm run test:e2e:pairing` is a separate opt-in live suite (`vitest.e2e-pairing.config.ts`, file
+`e2e/pairing.test.ts`). It is excluded from `npm run test:e2e`, and `test:e2e` never loads it; both
+scripts type-check `e2e/tsconfig.json` (which covers both suites). It requires a running Gateway
+with the plugin under test installed, a Zulip bot account with `dmPolicy: pairing` (the default)
+and `dm.enabled` not `false`, and a **dedicated unpaired Zulip sender identity** that is not in that
+account's `allowFrom` and has no existing pairing approval on it. Do not point this at a shared
+production bot account.
+
+Required environment variables (missing or blank values fail immediately — tests never skip):
+
+- `PAIRING_E2E_ZULIP_URL` — Zulip HTTP(S) origin without credentials, query or fragment.
+- `PAIRING_E2E_SENDER_EMAIL` and `PAIRING_E2E_SENDER_API_KEY` — credentials of the dedicated
+  unpaired sender user (not the bot).
+- `PAIRING_E2E_BOT_NAME` — full name of the bot user, used to resolve its user ID.
+- `PAIRING_E2E_ACCOUNT_ID` — Zulip plugin account ID on the Gateway to pair against.
+
+Optional: `PAIRING_E2E_REPLY_TIMEOUT_MS` (1000–120000, default 120000). The `openclaw` CLI must be
+on `PATH` and able to run `pairing list` / `pairing approve` against the Gateway. For a non-default
+Gateway state directory or config path, export the same `OPENCLAW_STATE_DIR` and/or
+`OPENCLAW_CONFIG_PATH` used by the Gateway so the CLI and the host pairing-store calls operate on
+the same state. The account's agent must answer a direct message containing
+`Reply with this exact test marker: <marker>` with `<marker>` (a real model or the scripted model
+above both work).
+
+What it checks, in one flow:
+
+1. The unpaired sender DMs the bot a prompt with a unique marker. It observes a pairing challenge
+   DM from the bot and verifies that no bot message contains the marker (no agent answer).
+2. It finds that sender's pending request with
+   `openclaw pairing list --channel zulip --account <accountId> --json` and approves it with
+   `openclaw pairing approve --channel zulip <code> --account <accountId>`, then confirms the
+   account's pairing store contains the sender's numeric Zulip user ID.
+3. The sender DMs again with a fresh marker and observes an agent reply containing that marker.
+4. Because the verified `openclaw pairing` CLI has no `revoke` subcommand, it revokes the approval
+   through the host pairing-store mutation function (`removeChannelAllowFromStoreEntry` for this
+   channel and account), confirms the store entry is gone, and sends a third marked DM. It verifies
+   that a new pairing challenge arrives instead of an agent reply with the marker — no restart.
+
+The `finally` cleanup always attempts store revocation and dismissal of any pending pairing
+requests for that sender on that account, failing loudly if cleanup fails. Pairing codes, message
+contents and credentials are never printed to stdout/stderr by the test. Run the owner-verified
+command yourself; CI does not run live E2E tests:
+
+```bash
+npm run test:e2e:pairing
+```
