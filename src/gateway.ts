@@ -5,6 +5,7 @@ import {
   registerSessionBindingAdapter,
   unregisterSessionBindingAdapter,
 } from "openclaw/plugin-sdk/conversation-runtime";
+import { createChannelPairingController } from "openclaw/plugin-sdk/channel-pairing";
 import type { ZulipResolvedAccount } from "./types.js";
 import { getZulipSection } from "./types.js";
 import { ZulipClient, type ZulipMessage } from "./zulip-client.js";
@@ -13,7 +14,7 @@ import {
   clearZulipBindingStore,
   touchZulipBindingByConversation,
 } from "./bindings.js";
-import { resolveIngressDecision, resolveStreamName, resolveZulipCommandAuthorization } from "./ingress.js";
+import { resolveIngressDecision, resolveStreamName } from "./ingress.js";
 import { getZulipRuntime } from "./runtime.js";
 import {
   clearStreamRegistry,
@@ -85,6 +86,11 @@ export const zulipGatewayAdapter: NonNullable<ChannelPlugin<ZulipResolvedAccount
 
     let queueId = queue.queue_id;
     let lastEventId = queue.last_event_id;
+    const pairingController = createChannelPairingController({
+      core: runtime,
+      channel: CHANNEL_ID,
+      accountId: account.accountId,
+    });
 
     // Poll loop
     while (!abortSignal.aborted) {
@@ -137,22 +143,59 @@ export const zulipGatewayAdapter: NonNullable<ChannelPlugin<ZulipResolvedAccount
         }
 
         // Single ingress gate: nothing observable happens before this decision.
-        const decision = resolveIngressDecision({
-          account,
-          selfUserId: self.user_id,
-          message: msg,
-          streamName,
-        });
+        let decision: Awaited<ReturnType<typeof resolveIngressDecision>>;
+        try {
+          decision = await resolveIngressDecision({
+            account,
+            selfUserId: self.user_id,
+            message: msg,
+            streamName,
+            shouldComputeAuth: () => runtime.channel.commands.shouldComputeCommandAuthorized(msg.content, ctx.cfg),
+            readStoreAllowFrom: () => runtime.channel.pairing.readAllowFromStore({
+              channel: CHANNEL_ID,
+              accountId: account.accountId,
+            }),
+          });
+        } catch (err) {
+          log?.error(`Ingress check failed for message ${msg.id}: ${err instanceof Error ? err.name : "error"}`);
+          continue;
+        }
+
         if (decision.action === "drop") {
           // Own-message echoes are the common case and would drown the log.
-          if (decision.reason !== "self") {
+          if (decision.reason === "self") continue;
+          if (decision.reason === "dm-store-read-error") {
+            log?.error(`Dropping message ${msg.id}: ${decision.detail}`);
+          } else {
             log?.info(`Dropping message ${msg.id}: ${decision.detail}`);
           }
           continue;
         }
 
+        if (decision.action === "pair") {
+          log?.info(`Message ${msg.id}: ${decision.detail}`);
+          try {
+            await pairingController.issueChallenge({
+              senderId: String(msg.sender_id),
+              senderIdLine: `Zulip user ID: ${msg.sender_id}`,
+              meta: { senderId: String(msg.sender_id) },
+              sendPairingReply: async (text) => {
+                // Always a 1:1 DM to the sender, even when the trigger was a group DM.
+                await client.sendMessage({ type: "direct", to: [msg.sender_id], content: text });
+              },
+              onReplyError: () => {
+                // Never log the challenge body, pairing code, or raw request error text.
+                log?.error(`Failed to send pairing reply to sender ${msg.sender_id}`);
+              },
+            });
+          } catch (err) {
+            log?.error(`Failed to record pairing request for message ${msg.id}: ${err instanceof Error ? err.name : "error"}`);
+          }
+          continue;
+        }
+
         try {
-          await handleInboundMessage(ctx, client, msg, runtime, log);
+          await handleInboundMessage(ctx, client, msg, runtime, log, decision.commandAuthorized);
         } catch (err) {
           log?.error(`Error handling message ${msg.id}: ${err}`);
         }
@@ -218,6 +261,7 @@ async function handleInboundMessage(
   msg: ZulipMessage,
   runtime: ReturnType<typeof getZulipRuntime>,
   log: GatewayLog | undefined,
+  commandAuthorized: boolean,
 ): Promise<void> {
   const { cfg, account } = ctx;
 
@@ -267,16 +311,6 @@ async function handleInboundMessage(
   const groupChannel = isGroup && typeof msg.display_recipient === "string"
     ? `#${msg.display_recipient}`
     : undefined;
-
-  const commandAuthorized = await resolveZulipCommandAuthorization({
-    account,
-    message: msg,
-    shouldComputeAuth: channelRuntime.commands.shouldComputeCommandAuthorized(msg.content, cfg),
-    readStoreAllowFrom: () => channelRuntime.pairing.readAllowFromStore({
-      channel: CHANNEL_ID,
-      accountId: account.accountId,
-    }),
-  });
 
   const ctxPayload = buildChannelInboundEventContext({
     channel: CHANNEL_ID,

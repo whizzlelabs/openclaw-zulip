@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { zulipAllowlistAdapter } from "./allowlist.js";
+import { zulipSecurityAdapter } from "./security.js";
+import { resolveZulipAccount } from "./config.js";
 import type { CoreConfig } from "./types.js";
 
 describe("Zulip allowlist adapter", () => {
@@ -16,6 +18,23 @@ describe("Zulip allowlist adapter", () => {
       dmPolicy: "allowlist",
       dmAllowFrom: [200],
       groupAllowFrom: [300],
+    });
+  });
+
+  it("reports the effective disabled policy from dm.enabled in both security and allowlist adapters", async () => {
+    const disabledCfg = {
+      channels: { zulip: {
+        dm: { policy: "open", allowFrom: [200], enabled: false },
+        accounts: { work: {} },
+      } },
+    } as CoreConfig;
+    const account = resolveZulipAccount(disabledCfg, "work");
+    expect(account.dmPolicy).toBe("disabled");
+    expect(await zulipAllowlistAdapter.readConfig?.({ cfg: disabledCfg, accountId: "work" })).toMatchObject({
+      dmPolicy: "disabled",
+    });
+    expect(zulipSecurityAdapter.resolveDmPolicy?.({ cfg: disabledCfg, accountId: "work", account })).toMatchObject({
+      policy: "disabled",
     });
   });
 
