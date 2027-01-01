@@ -15,8 +15,15 @@ A clean-room [OpenClaw](https://github.com/openclaw/openclaw) channel plugin for
 
 ## Installation
 
-openclaw-zulip **0.3.x** requires OpenClaw **2026.9.1 or later** in the 2026
-release line. Install openclaw-zulip 0.2.6 when using an older OpenClaw host.
+Releases after openclaw-zulip **0.3.0** support OpenClaw **`>=2026.9.1 <2028.0.0`**.
+They were tested on OpenClaw **2026.9.1**, **2026.12.27** and **2027.1.1-beta.1**; no
+stable 2027 release was available to test. Version 0.3.0 itself declares support for
+2026 hosts only (`>=2026.9.1 <2027.0.0`). Install openclaw-zulip 0.2.6 when using an
+older OpenClaw host.
+
+Node.js must meet your OpenClaw host's requirement: OpenClaw **2026.9.1** declares
+`>=22.22.3 <23 || >=24.15.0 <25 || >=25.9.0`; OpenClaw **2026.12.27** and
+**2027.1.1-beta.1** declare `>=24.16.0 <25 || >=26.1.0`.
 
 ACP topic bindings still use the public `conversation-runtime` SDK export.
 Although deprecated, its suggested thread-binding replacements are private

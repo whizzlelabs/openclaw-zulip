@@ -86,7 +86,8 @@ jobs:
             fs.readFileSync(path.join(openclawDir, "package.json"), "utf8"),
           ).version;
 
-          if (!semver.satisfies(installed, peerRange)) {
+          // Accept in-range prereleases, so that beta hosts can be checked before their release.
+          if (!semver.satisfies(installed, peerRange, { includePrerelease: true })) {
             console.log(
               `::error::Installed openclaw ${installed} is outside peerDependencies.openclaw ` +
                 `("${peerRange}"). Note: npm does not enforce the root project's own peerDependencies ` +
