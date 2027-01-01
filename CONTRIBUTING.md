@@ -63,6 +63,10 @@ Follow [Conventional Commits](https://www.conventionalcommits.org/):
 3. Self-review the diff
 4. Merge when ready
 
+### Continuous Integration
+
+GitHub Actions CI (`.github/workflows/ci.yml`) runs on pull requests and pushes to `main` and checks `npm run build`, `npm run lint`, `npm test`, and the E2E TypeScript check (`npx tsc --project e2e/tsconfig.json`) after `npm ci --ignore-scripts`, while the local pre-commit hook still applies. A weekly compatibility workflow (`.github/workflows/openclaw-compat.yml`, also manually dispatchable with a chosen OpenClaw version or dist-tag) deletes `package-lock.json` and installs against fresh OpenClaw dependency resolution to catch upstream SDK or Zod breakage early, reporting per-check results, resolved versions, and `DEP_PLUGIN_SDK` deprecation warnings without failing on warnings alone. Live E2E tests are not run in CI because they require a live Zulip test installation, and are instead run on demand via `npm run test:e2e`.
+
 ## Code Standards
 
 ### TypeScript
