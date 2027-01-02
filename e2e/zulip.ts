@@ -87,7 +87,7 @@ export function loadConfig(): E2EConfig {
 }
 
 export class TestZulipClient {
-  constructor(private readonly config: E2EConfig) {}
+  constructor(private readonly config: Pick<E2EConfig, "url" | "email" | "apiKey">) {}
 
   private async request<T>(method: string, path: string, params?: Record<string, string>): Promise<T> {
     const url = new URL(`/api/v1${path}`, this.config.url);

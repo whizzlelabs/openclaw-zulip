@@ -69,6 +69,9 @@ export function resolveZulipAccount(
   const email = (merged.email ?? "").trim();
   const apiKey = (merged.apiKey ?? "").trim();
   const accountConfig = resolveAccountEntry(section?.accounts, id);
+  const dmEnabled = accountConfig?.dm?.enabled ?? section?.dm?.enabled ?? true;
+  const configuredDmPolicy = accountConfig?.dmPolicy ?? accountConfig?.dm?.policy
+    ?? section?.dmPolicy ?? section?.dm?.policy ?? "pairing";
 
   return {
     accountId: id,
@@ -78,8 +81,7 @@ export function resolveZulipAccount(
     apiKey,
     enabled: merged.enabled !== false,
     configured: !!(serverUrl && email && apiKey),
-    dmPolicy: accountConfig?.dmPolicy ?? accountConfig?.dm?.policy
-      ?? section?.dmPolicy ?? section?.dm?.policy ?? "pairing",
+    dmPolicy: dmEnabled === false ? "disabled" : configuredDmPolicy,
     allowFrom: accountConfig?.allowFrom ?? accountConfig?.dm?.allowFrom
       ?? section?.allowFrom ?? section?.dm?.allowFrom ?? [],
     groupAllowFrom: merged.groupAllowFrom ?? [],

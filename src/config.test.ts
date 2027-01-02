@@ -95,6 +95,54 @@ describe("resolveZulipAccount", () => {
     expect(account.allowFrom).toEqual([200]);
   });
 
+  it("resolves dm.enabled: false to disabled overriding flat and nested policies", () => {
+    const cfg = {
+      channels: { zulip: {
+        dmPolicy: "open",
+        dm: { enabled: false, policy: "allowlist" },
+      } },
+    } as CoreConfig;
+    expect(resolveZulipAccount(cfg).dmPolicy).toBe("disabled");
+  });
+
+  it("applies account dm.enabled over root dm.enabled in both directions", () => {
+    const rootDisabled = {
+      channels: { zulip: {
+        dm: { enabled: false, policy: "open" },
+        accounts: { on: { dm: { enabled: true, policy: "allowlist" } }, inherited: {} },
+      } },
+    } as CoreConfig;
+    expect(resolveZulipAccount(rootDisabled, "on").dmPolicy).toBe("allowlist");
+    expect(resolveZulipAccount(rootDisabled, "inherited").dmPolicy).toBe("disabled");
+
+    const rootOpen = {
+      channels: { zulip: {
+        dm: { enabled: true, policy: "open" },
+        accounts: { off: { dm: { enabled: false, policy: "allowlist" } } },
+      } },
+    } as CoreConfig;
+    expect(resolveZulipAccount(rootOpen, "off").dmPolicy).toBe("disabled");
+    expect(resolveZulipAccount(rootOpen, "other").dmPolicy).toBe("open");
+  });
+
+  it("keeps flat policy and allowFrom precedence over nested values", () => {
+    const cfg = {
+      channels: { zulip: {
+        dmPolicy: "open",
+        allowFrom: ["root"],
+        dm: { enabled: true, policy: "allowlist", allowFrom: ["nested"] },
+        accounts: { work: {
+          dmPolicy: "pairing",
+          allowFrom: ["acct-flat"],
+          dm: { policy: "allowlist", allowFrom: ["acct-nested"] },
+        } },
+      } },
+    } as CoreConfig;
+    const account = resolveZulipAccount(cfg, "work");
+    expect(account.dmPolicy).toBe("pairing");
+    expect(account.allowFrom).toEqual(["acct-flat"]);
+  });
+
   it("resolves group sender allowlists per account without a DM fallback", () => {
     const cfg = {
       channels: { zulip: {

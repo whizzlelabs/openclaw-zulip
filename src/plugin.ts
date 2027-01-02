@@ -19,6 +19,7 @@ import { zulipAgentPromptAdapter } from "./agent-prompt.js";
 import { zulipGroupsAdapter } from "./groups.js";
 import { zulipCommandAdapter } from "./commands.js";
 import { zulipAllowlistAdapter } from "./allowlist.js";
+import { zulipPairingAdapter } from "./pairing.js";
 
 export const zulipPlugin: ChannelPlugin<ZulipResolvedAccount, ZulipProbe> = createChatChannelPlugin({
   base: {
@@ -64,6 +65,7 @@ export const zulipPlugin: ChannelPlugin<ZulipResolvedAccount, ZulipProbe> = crea
     },
   },
   security: zulipSecurityAdapter,
+  pairing: zulipPairingAdapter,
   threading: zulipThreadingAdapter,
   outbound: zulipOutboundAdapter,
 });
